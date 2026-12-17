@@ -1,0 +1,19 @@
+{
+  "name": "notif-do",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "test": "node --test tests/protocol.test.mjs tests/integration.test.mjs",
+    "test:unit": "node --test tests/protocol.test.mjs",
+    "test:integration": "node --test tests/integration.test.mjs",
+    "token": "node scripts/token.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0",
+    "ws": "^8.18.0"
+  }
+}

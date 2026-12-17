@@ -1,0 +1,16 @@
+node_modules/
+.wrangler/
+.dev.vars
+secrets.json
+
+# berisi token client (jangan di-commit)
+client.json
+dist/
+agent/target/
+*.local
+
+# logs
+*.log
+debug-dev*.log
+test-out.txt
+

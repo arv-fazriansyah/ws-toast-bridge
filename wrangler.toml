@@ -1,0 +1,14 @@
+name = "notif-do"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[observability]
+enabled = true
+
+[[durable_objects.bindings]]
+name = "CLIENTS"
+class_name = "ClientSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ClientSession"]
