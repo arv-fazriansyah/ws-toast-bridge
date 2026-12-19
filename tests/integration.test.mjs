@@ -23,8 +23,9 @@ function readDevVars() {
   return vars;
 }
 
-const { WEBHOOK_TOKEN, AGENT_SECRET } = readDevVars();
+const { WEBHOOK_TOKEN, AGENT_SECRET, ENROLL_CODE } = readDevVars();
 assert.ok(WEBHOOK_TOKEN && AGENT_SECRET, '.dev.vars harus berisi WEBHOOK_TOKEN & AGENT_SECRET');
+assert.ok(ENROLL_CODE, '.dev.vars harus berisi ENROLL_CODE (untuk test enroll)');
 
 let server;
 let serverLogs = '';
@@ -355,6 +356,113 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     const sent = await postSend({ client_id: 'pc-003', message: 'client ketiga' });
     assert.equal(sent.status, 200);
     assert.deepEqual(await ws3.nextMessage(), { title: 'Notifikasi', message: 'client ketiga', app_id: '' });
+  });
+
+  await t.test('/enroll: kode salah/kurang ditolak, kode benar mengembalikan token yang valid', async () => {
+    const bad = await fetch(`${BASE}/enroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: 'pc-new', enroll_code: 'salah' }),
+    });
+    assert.equal(bad.status, 401);
+
+    const missing = await fetch(`${BASE}/enroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: 'pc-new' }),
+    });
+    assert.equal(missing.status, 400);
+
+    const ok = await fetch(`${BASE}/enroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: 'pc-new', enroll_code: ENROLL_CODE }),
+    });
+    assert.equal(ok.status, 200);
+    const j = await ok.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.client_id, 'pc-new');
+    assert.match(j.token, /^pc-new\.[A-Za-z0-9_-]{43}$/);
+
+    // token hasil enroll bisa dipakai connect + terima pesan
+    const ws = await openClient('pc-new', j.token);
+    wsClients.push(ws);
+    await new Promise(r => setTimeout(r, 500));
+    const sent = await postSend({ client_id: 'pc-new', message: 'halo enroll' });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(await ws.nextMessage(), { title: 'Notifikasi', message: 'halo enroll', app_id: '' });
+  });
+
+  await t.test('/admin/token: butuh Bearer auth, validasi client_id, balas token valid', async () => {
+    const noAuth = await fetch(`${BASE}/admin/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: 'pc-admin1' }),
+    });
+    assert.equal(noAuth.status, 401);
+
+    const badAuth = await fetch(`${BASE}/admin/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer salah' },
+      body: JSON.stringify({ client_id: 'pc-admin1' }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    const badId = await fetch(`${BASE}/admin/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ client_id: 'BAD ID!' }),
+    });
+    assert.equal(badId.status, 400);
+
+    const ok = await fetch(`${BASE}/admin/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ client_id: 'pc-admin1' }),
+    });
+    assert.equal(ok.status, 200);
+    const j = await ok.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.client_id, 'pc-admin1');
+    assert.match(j.token, /^pc-admin1\.[A-Za-z0-9_-]{43}$/);
+
+    // token bisa dipakai connect
+    const ws = await openClient('pc-admin1', j.token);
+    wsClients.push(ws);
+    await new Promise(r => setTimeout(r, 500));
+    const sent = await postSend({ client_id: 'pc-admin1', message: 'halo admin token' });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(await ws.nextMessage(), { title: 'Notifikasi', message: 'halo admin token', app_id: '' });
+  });
+
+  await t.test('dapodik_sync: agent kirim snapshot via WS, backend simpan dan bisa diambil', async () => {
+    const ws = await openClient('pc-dapodik', await signClientToken(AGENT_SECRET, 'pc-dapodik'));
+    wsClients.push(ws);
+    await new Promise(r => setTimeout(r, 500));
+
+    const snapshot = {
+      getSekolah: { rows: { nama: 'SD CONTOH', npsn: '12345678' } },
+      getPesertaDidik: { rows: [] },
+      getPTK: { rows: [] },
+      getRombonganBelajar: { rows: [] },
+      getPengguna: { rows: [] },
+    };
+    ws.send(JSON.stringify({ type: 'dapodik_sync', data: snapshot }));
+    await new Promise(r => setTimeout(r, 800));
+
+    // tanpa auth ditolak
+    const noAuth = await fetch(`${BASE}/dapodik/latest?client_id=pc-dapodik`);
+    assert.equal(noAuth.status, 401);
+
+    const res = await fetch(`${BASE}/dapodik/latest?client_id=pc-dapodik`, {
+      headers: { authorization: `Bearer ${WEBHOOK_TOKEN}` },
+    });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.client_id, 'pc-dapodik');
+    assert.deepEqual(j.data.getSekolah.rows.nama, 'SD CONTOH');
+    assert.ok(typeof j.updated_at === 'number');
   });
 
   for (const ws of wsClients) {

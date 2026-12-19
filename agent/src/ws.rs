@@ -23,7 +23,6 @@ fn build_ws_request(cfg: &Config) -> Result<Request<()>, String> {
 pub async fn run_forever(cfg: &Config) {
     let mut attempt = 0;
     loop {
-        eprintln!("[ws] connect attempt {}", attempt + 1);
         match connect_once(cfg).await {
             Ok(()) => {
                 eprintln!("[ws] connection ended gracefully");
@@ -54,6 +53,25 @@ async fn connect_once(cfg: &Config) -> Result<(), String> {
 
     eprintln!("[ws] connected");
     let (mut write, mut read) = ws_stream.split();
+
+    // Sync Dapodik sekali saat connect/reconnect (tanpa polling)
+    if !cfg.dapodik_base_url.trim().is_empty() && !cfg.dapodik_token.trim().is_empty() {
+        let base = cfg.dapodik_base_url.clone();
+        let token = cfg.dapodik_token.clone();
+        let sync_result = tokio::task::spawn_blocking(move || crate::dapodik::fetch_snapshot(&base, &token)).await;
+        match sync_result {
+            Ok(Ok(snapshot)) => {
+                let msg = serde_json::json!({ "type": "dapodik_sync", "data": snapshot });
+                if let Err(e) = write.send(Message::Text(msg.to_string().into())).await {
+                    eprintln!("[dapodik] gagal kirim sync: {e}");
+                } else {
+                    eprintln!("[dapodik] snapshot terkirim");
+                }
+            }
+            Ok(Err(e)) => eprintln!("[dapodik] {e}"),
+            Err(e) => eprintln!("[dapodik] task error: {e}"),
+        }
+    }
 
     loop {
         tokio::select! {
@@ -126,6 +144,8 @@ mod tests {
             client_id: "pc-001".to_string(),
             client_token: format!("pc-001.{sig}"),
             app_id: String::new(),
+            dapodik_base_url: String::new(),
+            dapodik_token: String::new(),
         };
 
         let request = build_ws_request(&cfg).unwrap();
@@ -144,6 +164,8 @@ mod tests {
             client_id: "pc-001".to_string(),
             client_token: format!("pc-001.{sig}"),
             app_id: String::new(),
+            dapodik_base_url: String::new(),
+            dapodik_token: String::new(),
         };
         assert!(build_ws_request(&cfg).is_err());
     }

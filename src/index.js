@@ -1,4 +1,4 @@
-import { validateNotification, verifyClientToken, DEFAULT_TITLE, MESSAGE_MAX_CHARS, TITLE_MAX_CHARS } from './protocol.js';
+import { validateNotification, verifyClientToken, signClientToken, normalizeClientId, DEFAULT_TITLE, MESSAGE_MAX_CHARS, TITLE_MAX_CHARS } from './protocol.js';
 import { PENDING_TTL_MS, isPendingFresh } from './pending.js';
 
 export class ClientSession {
@@ -47,6 +47,9 @@ export class ClientSession {
     }
     if (request.method === 'GET' && url.pathname === '/internal/status') {
       return this.internalStatus();
+    }
+    if (request.method === 'GET' && url.pathname === '/internal/dapodik/latest') {
+      return this.internalDapodikLatest();
     }
     return new Response(JSON.stringify({ error: 'not_found' }), {
       status: 404,
@@ -166,10 +169,57 @@ export class ClientSession {
     });
   }
 
+  async internalDapodikLatest() {
+    const sql = this.state.storage.sql;
+    if (!sql) {
+      return new Response(JSON.stringify({ ok: true, data: null, updated_at: null }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    sql.exec(`CREATE TABLE IF NOT EXISTS dapodik_snapshot (
+      slot INTEGER PRIMARY KEY CHECK (slot = 1),
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    const rows = sql.exec('SELECT data, updated_at FROM dapodik_snapshot LIMIT 1').toArray();
+    if (!rows || rows.length === 0) {
+      return new Response(JSON.stringify({ ok: true, data: null, updated_at: null }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    let data = null;
+    try { data = JSON.parse(rows[0].data); } catch { data = null; }
+    return new Response(JSON.stringify({ ok: true, data, updated_at: rows[0].updated_at }), {
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
   // WebSocket event handlers (hibernation API)
   async webSocketMessage(ws, message) {
-    // Client biasanya tidak mengirim pesan, tapi kalau kirim bisa di-log
-    console.log('[DO] received message:', message);
+    let data;
+    try {
+      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!data || data.type !== 'dapodik_sync') return;
+
+    const snapshot = data.data;
+    if (!snapshot || typeof snapshot !== 'object') return;
+
+    const sql = this.state.storage.sql;
+    if (!sql) return;
+    sql.exec(`CREATE TABLE IF NOT EXISTS dapodik_snapshot (
+      slot INTEGER PRIMARY KEY CHECK (slot = 1),
+      data TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    sql.exec(
+      'INSERT OR REPLACE INTO dapodik_snapshot (slot, data, updated_at) VALUES (1, ?, ?)',
+      JSON.stringify(snapshot),
+      Date.now(),
+    );
   }
 
   async webSocketClose(ws, code, reason, wasClean) {
@@ -193,6 +243,81 @@ export default {
     // GET /health (publik, tidak butuh auth)
     if (request.method === 'GET' && url.pathname === '/health') {
       return new Response(JSON.stringify({ ok: true, service: 'notif-do' }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    // POST /admin/token: admin (Bearer WEBHOOK_TOKEN) -> mint client_token
+    if (request.method === 'POST' && url.pathname === '/admin/token') {
+      const auth = request.headers.get('authorization') || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+      if (!env.WEBHOOK_TOKEN || token !== env.WEBHOOK_TOKEN) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response(JSON.stringify({ error: 'invalid_json' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const clientId = normalizeClientId(body?.client_id);
+      if (!clientId) {
+        return new Response(JSON.stringify({ error: 'invalid_client_id' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const signed = await signClientToken(env.AGENT_SECRET, clientId);
+      return new Response(JSON.stringify({ ok: true, client_id: clientId, token: signed }), {
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    // POST /enroll: tukar enroll_code -> client_token (untuk provisioning agent)
+    if (request.method === 'POST' && url.pathname === '/enroll') {
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return new Response(JSON.stringify({ error: 'invalid_json' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const enrollCode = typeof body?.enroll_code === 'string' ? body.enroll_code.trim() : '';
+      if (!enrollCode) {
+        return new Response(JSON.stringify({ error: 'invalid_payload', detail: 'enroll_code wajib' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (!env.ENROLL_CODE) {
+        return new Response(JSON.stringify({ error: 'enroll_disabled' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (enrollCode !== env.ENROLL_CODE) {
+        return new Response(JSON.stringify({ error: 'unauthorized' }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const clientId = normalizeClientId(body?.client_id);
+      if (!clientId) {
+        return new Response(JSON.stringify({ error: 'invalid_client_id' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const token = await signClientToken(env.AGENT_SECRET, clientId);
+      return new Response(JSON.stringify({ ok: true, client_id: clientId, token }), {
         headers: { 'content-type': 'application/json' },
       });
     }
@@ -299,6 +424,31 @@ export default {
       const stub = env.CLIENTS.getByName(normalized);
       const result = await stub.fetch(new Request(new URL('/internal/status', url.origin)));
       return result;
+    }
+
+    // GET /dapodik/latest?client_id=...
+    if (request.method === 'GET' && url.pathname === '/dapodik/latest') {
+      const clientId = url.searchParams.get('client_id');
+      if (!clientId) {
+        return new Response(JSON.stringify({ error: 'client_id wajib' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const normalized = this.normalizeClientId(clientId);
+      if (!normalized) {
+        return new Response(JSON.stringify({ error: 'invalid_client_id' }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const stub = env.CLIENTS.getByName(normalized);
+      const result = await stub.fetch(new Request(new URL('/internal/dapodik/latest', url.origin)));
+      const j = await result.json();
+      return new Response(JSON.stringify({ ...j, client_id: normalized }), {
+        status: result.status,
+        headers: { 'content-type': 'application/json' },
+      });
     }
 
     return new Response(JSON.stringify({ error: 'not_found' }), {

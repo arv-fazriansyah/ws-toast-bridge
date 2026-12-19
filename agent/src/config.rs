@@ -1,13 +1,10 @@
 use std::env;
 use std::fs;
-use std::time::Duration;
 
-const DEFAULT_WORKER_URL: &str = "https://notif-webhook.arvib-fazriansyah.workers.dev";
-const TITLE_MAX_CHARS: usize = 120;
-const MESSAGE_MAX_CHARS: usize = 1000;
+pub const DEFAULT_WORKER_URL: &str = "https://notif-do.arvib-fazriansyah.workers.dev";
 
 /// Ekstrak client_id dari token `<client_id>.<signature>` (tanpa verifikasi kriptografi).
-fn client_id_from_token(token: &str) -> Result<String, String> {
+pub fn client_id_from_token(token: &str) -> Result<String, String> {
     let token = token.trim();
     if token.is_empty() {
         return Err("token kosong".to_string());
@@ -62,6 +59,10 @@ pub struct Config {
     pub client_token: String,
     /// AUMID default untuk toast (opsional, kosong = pakai default Excel 2016)
     pub app_id: String,
+    /// Base URL Web Service Dapodik lokal, mis. http://localhost:5774/WebService/
+    pub dapodik_base_url: String,
+    /// Token Web Service Dapodik lokal
+    pub dapodik_token: String,
 }
 
 /// Parsing config dari file client.json + override env.
@@ -75,12 +76,16 @@ fn build_config(
     let mut file_worker_url = None;
     let mut file_client_token = None;
     let mut file_app_id = None;
+    let mut file_dapodik_base_url = None;
+    let mut file_dapodik_token = None;
     if let Some(content) = file_content {
         let parsed: serde_json::Value =
             serde_json::from_str(content).map_err(|e| format!("client.json tidak valid: {e}"))?;
         file_worker_url = parsed.get("worker_url").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
         file_client_token = parsed.get("client_token").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
         file_app_id = parsed.get("app_id").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+        file_dapodik_base_url = parsed.get("dapodik_base_url").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+        file_dapodik_token = parsed.get("dapodik_token").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
     }
 
     // Env override
@@ -103,11 +108,23 @@ fn build_config(
         .or(file_app_id)
         .unwrap_or_default();
 
+    let dapodik_base_url = env::var("DAPODIK_BASE_URL").ok().filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .or(file_dapodik_base_url.map(|s| s.trim().trim_end_matches('/').to_string()))
+        .unwrap_or_default();
+
+    let dapodik_token = env::var("DAPODIK_TOKEN").ok().filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .or(file_dapodik_token)
+        .unwrap_or_default();
+
     Ok(Config {
         worker_url,
         client_id,
         client_token,
         app_id,
+        dapodik_base_url,
+        dapodik_token,
     })
 }
 
@@ -124,6 +141,16 @@ impl Config {
     }
 }
 
+pub fn temp_config_dir() -> Option<std::path::PathBuf> {
+    env::var_os("TEMP")
+        .or_else(|| env::var_os("TMP"))
+        .map(|p| std::path::PathBuf::from(p).join("notif-do"))
+}
+
+pub fn temp_config_path() -> Option<std::path::PathBuf> {
+    temp_config_dir().map(|d| d.join("client.json"))
+}
+
 fn find_client_json() -> Option<std::path::PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = env::current_exe() {
@@ -134,11 +161,116 @@ fn find_client_json() -> Option<std::path::PathBuf> {
             }
         }
     }
+    // Temp folder (plug-n-play): %TEMP%\notif-do\client.json
+    if let Some(p) = temp_config_path() {
+        candidates.push(p);
+    }
     // Project root saat dev: CARGO_MANIFEST_DIR/..
     if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
         candidates.push(std::path::PathBuf::from(manifest_dir).join("..").join("client.json"));
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn generate_client_id() -> String {
+    // ID acak sederhana tanpa dependency: pc-<16 hex dari waktu+pid>
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id() as u128;
+    let mixed = nanos ^ (pid << 32) ^ (nanos >> 17);
+    format!("pc-{:016x}", mixed as u64)
+}
+
+pub fn save_config(cfg: &Config) -> Result<std::path::PathBuf, String> {
+    let path = temp_config_path().ok_or("tidak bisa menentukan folder TEMP")?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("gagal buat folder config: {e}"))?;
+    }
+    // pertahankan field dapodik lama bila cfg tidak mengisinya
+    let mut existing_dapodik_base_url = None;
+    let mut existing_dapodik_token = None;
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) {
+            existing_dapodik_base_url = parsed.get("dapodik_base_url").and_then(|v| v.as_str()).map(|s| s.to_string());
+            existing_dapodik_token = parsed.get("dapodik_token").and_then(|v| v.as_str()).map(|s| s.to_string());
+        }
+    }
+    let dapodik_base_url = if !cfg.dapodik_base_url.trim().is_empty() { Some(cfg.dapodik_base_url.clone()) } else { existing_dapodik_base_url };
+    let dapodik_token = if !cfg.dapodik_token.trim().is_empty() { Some(cfg.dapodik_token.clone()) } else { existing_dapodik_token };
+
+    let mut json = serde_json::json!({
+        "worker_url": cfg.worker_url,
+        "client_id": cfg.client_id,
+        "client_token": cfg.client_token,
+        "app_id": cfg.app_id,
+    });
+    if let Some(v) = dapodik_base_url { if !v.trim().is_empty() { json["dapodik_base_url"] = serde_json::Value::String(v); } }
+    if let Some(v) = dapodik_token { if !v.trim().is_empty() { json["dapodik_token"] = serde_json::Value::String(v); } }
+    let body = serde_json::to_string_pretty(&json).map_err(|e| format!("gagal serialize config: {e}"))?;
+    fs::write(&path, body).map_err(|e| format!("gagal simpan config: {e}"))?;
+    Ok(path)
+}
+
+pub fn looks_like_token(s: &str) -> bool {
+    // token format: <client_id>.<base64url-signature>
+    let s = s.trim();
+    let Some(dot) = s.find('.') else { return false; };
+    if dot == 0 || dot != s.rfind('.').unwrap_or(dot) { return false; }
+    let sig = &s[dot + 1..];
+    !sig.is_empty() && sig.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && client_id_from_token(s).is_ok()
+}
+
+pub fn config_from_token(token: &str) -> Result<Config, String> {
+    let token = token.trim().to_string();
+    let client_id = client_id_from_token(&token)?;
+    Ok(Config {
+        worker_url: DEFAULT_WORKER_URL.to_string(),
+        client_id,
+        client_token: token,
+        app_id: String::new(),
+        dapodik_base_url: String::new(),
+        dapodik_token: String::new(),
+    })
+}
+
+pub fn enroll(worker_url: &str, enroll_code: &str, client_id: &str) -> Result<Config, String> {
+    let worker_url = worker_url.trim().trim_end_matches('/');
+    let url = format!("{}/enroll", worker_url);
+    let resp = ureq::post(&url)
+        .set("content-type", "application/json")
+        .send_json(serde_json::json!({
+            "client_id": client_id,
+            "enroll_code": enroll_code,
+        }));
+    let resp = match resp {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let body = r.into_string().unwrap_or_default();
+            return Err(format!("enroll gagal HTTP {}: {}", code, body));
+        }
+        Err(e) => return Err(format!("enroll gagal: {e}")),
+    };
+    let v: serde_json::Value = resp.into_json().map_err(|e| format!("respons enroll tidak valid: {e}"))?;
+    let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    if !ok {
+        return Err(format!("enroll ditolak: {}", v));
+    }
+    let token = v.get("token").and_then(|x| x.as_str()).ok_or("respons enroll tanpa token")?.to_string();
+    let cid = v.get("client_id").and_then(|x| x.as_str()).unwrap_or(client_id).to_string();
+    let cfg = Config {
+        worker_url: worker_url.to_string(),
+        client_id: cid.clone(),
+        client_token: token,
+        app_id: String::new(),
+        dapodik_base_url: String::new(),
+        dapodik_token: String::new(),
+    };
+    // validasi token bisa diparse
+    let _ = client_id_from_token(&cfg.client_token)?;
+    Ok(cfg)
 }
 
 #[cfg(test)]
