@@ -347,6 +347,15 @@ export default {
       // Dapatkan stub DO untuk client_id ini
       const stub = env.CLIENTS.getByName(clientId);
 
+      // Single-session: tolak jika sudah ada koneksi aktif
+      const st = await stub.fetch(new Request(new URL('/internal/status', url.origin)));
+      if (st.ok) {
+        const sj = await st.json();
+        if ((sj.connections || 0) > 0) {
+          return new Response('Already connected', { status: 409 });
+        }
+      }
+
       // Proxy upgrade request ke DO
       return stub.fetch(request);
     }

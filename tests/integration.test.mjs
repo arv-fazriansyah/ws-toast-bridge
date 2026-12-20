@@ -435,6 +435,23 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     assert.deepEqual(await ws.nextMessage(), { title: 'Notifikasi', message: 'halo admin token', app_id: '' });
   });
 
+  await t.test('single-session: koneksi kedua untuk client_id yang sama ditolak', async () => {
+    const token = await signClientToken(AGENT_SECRET, 'pc-single');
+    const ws1 = await openClient('pc-single', token);
+    wsClients.push(ws1);
+    await new Promise(r => setTimeout(r, 500));
+
+    await assert.rejects(() => openClient('pc-single', token), (err) => {
+      assert.equal(err.statusCode, 409);
+      return true;
+    });
+
+    // koneksi pertama tetap hidup
+    const sent = await postSend({ client_id: 'pc-single', message: 'masih aktif' });
+    assert.equal(sent.status, 200);
+    assert.deepEqual(await ws1.nextMessage(), { title: 'Notifikasi', message: 'masih aktif', app_id: '' });
+  });
+
   await t.test('dapodik_sync: agent kirim snapshot via WS, backend simpan dan bisa diambil', async () => {
     const ws = await openClient('pc-dapodik', await signClientToken(AGENT_SECRET, 'pc-dapodik'));
     wsClients.push(ws);
