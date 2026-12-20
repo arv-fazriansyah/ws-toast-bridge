@@ -529,6 +529,15 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     assert.ok(ids.includes('pc-new'));    // dibuat via /enroll
   });
 
+  await t.test('admin gui: GET /admin mengembalikan HTML', async () => {
+    const r = await fetch(`${BASE}/admin`);
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type') || '', /text\/html/);
+    const html = await r.text();
+    assert.match(html, /Notif DO Admin/);
+    assert.match(html, /client_id/);
+  });
+
   await t.test('admin api: CRUD client + kirim pesan', async () => {
     // create
     const create = await fetch(`${BASE}/admin/api/clients`, {

@@ -1,5 +1,6 @@
 import { validateNotification, verifyClientToken, signClientToken, normalizeClientId, DEFAULT_TITLE, MESSAGE_MAX_CHARS, TITLE_MAX_CHARS } from './protocol.js';
 import { PENDING_TTL_MS, isPendingFresh } from './pending.js';
+import { ADMIN_HTML } from './admin-html.js';
 
 export class ClientSession {
   constructor(state, env) {
@@ -378,6 +379,13 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return new Response(JSON.stringify({ ok: true, service: 'notif-do' }), {
         headers: { 'content-type': 'application/json' },
+      });
+    }
+
+    // GET /admin (GUI)
+    if (request.method === 'GET' && url.pathname === '/admin') {
+      return new Response(ADMIN_HTML, {
+        headers: { 'content-type': 'text/html; charset=utf-8' },
       });
     }
 
