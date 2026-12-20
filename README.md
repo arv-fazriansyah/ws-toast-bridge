@@ -33,14 +33,36 @@ Jika client offline: DO menyimpan **maks 1 pesan pending per client** (overwrite
 
 ## Endpoint Worker
 - `GET /health` (publik).
+- `GET /admin` (GUI admin web; auth dilakukan di browser via token admin).
 - `GET /ws` (upgrade WebSocket, header `Authorization: Bearer <client_token>`).
 - `POST /send` (Bearer `WEBHOOK_TOKEN`) body `{"client_id","title?","message","app_id?"}`.
 - `GET /status?client_id=...` (Bearer `WEBHOOK_TOKEN`).
 - `GET /dapodik/latest?client_id=...` (Bearer `WEBHOOK_TOKEN`).
-- `POST /admin/token` (Bearer `WEBHOOK_TOKEN`) body `{"client_id"}` → mint token client.
-- `POST /enroll` body `{"client_id","enroll_code"}` → mint token client (butuh secret `ENROLL_CODE`).
+- `POST /admin/token` (Bearer `WEBHOOK_TOKEN`) body `{"client_id"}` -> mint token client.
+- `POST /admin/client/revoke` (Bearer `WEBHOOK_TOKEN`) body `{"client_id","revoke":true|false,"clear"?:boolean}`.
+- `POST /enroll` body `{"client_id","enroll_code"}` -> mint token client (butuh secret `ENROLL_CODE`).
 
-Catatan: `/send` dan `/status` memerlukan Bearer auth; `/ws` tanpa header Upgrade mengembalikan 426.
+Admin API (Bearer `WEBHOOK_TOKEN`):
+- `GET /admin/api/clients` -> list registry + status online/revoked.
+- `POST /admin/api/clients` body `{"client_id"}` -> buat/mint token.
+- `GET /admin/api/clients/:id` -> detail + status + info snapshot Dapodik.
+- `POST /admin/api/clients/:id/revoke` body `{"revoke":true|false,"clear"?:boolean}`.
+- `POST /admin/api/clients/:id/clear` -> hapus pending+snapshot DO.
+- `DELETE /admin/api/clients/:id?clear=1` -> hapus dari registry (opsional clear data DO).
+
+Catatan: `/send`, `/status`, `/dapodik/latest`, dan `/admin/api/*` memerlukan Bearer auth; `/ws` tanpa header Upgrade mengembalikan 426.
+
+## Admin GUI
+- Buka `https://<worker>/admin`.
+- Masukkan `WEBHOOK_TOKEN` di halaman (disimpan di `sessionStorage` browser, dipakai sebagai Bearer ke API admin).
+- Fitur: list client, buat token/lisensi, detail, kirim pesan, revoke/unrevoke, clear data, hapus dari registry.
+- Registry client terpusat disimpan di DO singleton `__registry__` (binding DO yang sama). Client dicatat saat mint token admin, enroll, atau koneksi WS berhasil.
+
+## Admin GUI
+- Buka `https://<worker>/admin`.
+- Masukkan `WEBHOOK_TOKEN` di halaman (disimpan di `sessionStorage` browser, dipakai sebagai Bearer ke API admin).
+- Fitur: list client, buat token/lisensi, detail, kirim pesan, revoke/unrevoke, clear data, hapus dari registry.
+- Registry client terpusat disimpan di DO singleton `__registry__` (binding DO yang sama). Client dicatat saat mint token admin, enroll, atau koneksi WS berhasil.
 
 ## Auth / token
 - `WEBHOOK_TOKEN`: secret Worker untuk endpoint backend/admin.
@@ -52,7 +74,7 @@ Catatan: `/send` dan `/status` memerlukan Bearer auth; `/ws` tanpa header Upgrad
   node scripts/make-token.mjs <client_id>
   ```
 
-Jangan commit/print secret. `.dev.vars` hanya lokal (gitignored).
+Jangan commit/print secret. `.dev.vars` hanya lokal (gitignored). Token client bersifat stateless; revoke dilakukan dengan flag `revoked` di DO client (WS connect ditolak 403). Catatan: token client bersifat stateless; "revoke" dilakukan dengan flag revoked di DO client (koneksi WS ditolak 403).
 
 ## Konfigurasi agent (`client.json`)
 Lokasi dibaca: folder exe → parent exe → `%TEMP%\notif-do\client.json` → `CARGO_MANIFEST_DIR/../client.json`. Env override tersedia.

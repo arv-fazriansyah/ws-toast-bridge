@@ -14,3 +14,6 @@ agent/target/
 debug-dev*.log
 test-out.txt
 
+
+.superpowers/
+docs/superpowers/
