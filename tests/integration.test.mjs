@@ -529,6 +529,69 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     assert.ok(ids.includes('pc-new'));    // dibuat via /enroll
   });
 
+  await t.test('admin api: CRUD client + kirim pesan', async () => {
+    // create
+    const create = await fetch(`${BASE}/admin/api/clients`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ client_id: 'pc-crud1' }),
+    });
+    assert.equal(create.status, 200);
+    const cj = await create.json();
+    assert.equal(cj.ok, true);
+    assert.equal(cj.client_id, 'pc-crud1');
+    assert.match(cj.token, /^pc-crud1\./);
+
+    // detail
+    const detail = await fetch(`${BASE}/admin/api/clients/pc-crud1`, {
+      headers: { authorization: `Bearer ${WEBHOOK_TOKEN}` },
+    });
+    assert.equal(detail.status, 200);
+    const dj = await detail.json();
+    assert.equal(dj.ok, true);
+    assert.equal(dj.client.client_id, 'pc-crud1');
+
+    // send message (queue offline)
+    const send = await fetch(`${BASE}/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ client_id: 'pc-crud1', message: 'halo crud' }),
+    });
+    assert.equal(send.status, 200);
+    const sj = await send.json();
+    assert.equal(sj.ok, true);
+
+    // revoke
+    const rev = await fetch(`${BASE}/admin/api/clients/pc-crud1/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ revoke: true, clear: false }),
+    });
+    assert.equal(rev.status, 200);
+    const rj = await rev.json();
+    assert.equal(rj.ok, true);
+    assert.equal(rj.revoked, true);
+
+    // unrevoke
+    const unrev = await fetch(`${BASE}/admin/api/clients/pc-crud1/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ revoke: false }),
+    });
+    assert.equal(unrev.status, 200);
+    const uj = await unrev.json();
+    assert.equal(uj.revoked, false);
+
+    // delete
+    const del = await fetch(`${BASE}/admin/api/clients/pc-crud1?clear=1`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${WEBHOOK_TOKEN}` },
+    });
+    assert.equal(del.status, 200);
+    const dd = await del.json();
+    assert.equal(dd.ok, true);
+  });
+
   for (const ws of wsClients) {
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
   }

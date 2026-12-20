@@ -414,25 +414,99 @@ export default {
       });
     }
 
-    // GET /admin/api/clients (Bearer WEBHOOK_TOKEN)
-    if (request.method === 'GET' && url.pathname === '/admin/api/clients') {
+    // Admin API (Bearer WEBHOOK_TOKEN)
+    if (url.pathname.startsWith('/admin/api/')) {
       const auth = request.headers.get('authorization') || '';
       const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
       if (!env.WEBHOOK_TOKEN || token !== env.WEBHOOK_TOKEN) {
         return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
       }
-      const r = await registryStub().fetch(new Request(new URL('/internal/registry/list', url.origin)));
-      const j = await r.json();
-      const clients = [];
-      for (const c of (j.clients || [])) {
-        let online = false, revoked = !!c.revoked;
-        try {
-          const st = await env.CLIENTS.getByName(c.client_id).fetch(new Request(new URL('/internal/status', url.origin)));
-          if (st.ok) { const sj = await st.json(); online = !!sj.online; revoked = !!sj.revoked; }
-        } catch {}
-        clients.push({ ...c, revoked, online });
+
+      // GET /admin/api/clients
+      if (request.method === 'GET' && url.pathname === '/admin/api/clients') {
+        const r = await registryStub().fetch(new Request(new URL('/internal/registry/list', url.origin)));
+        const j = await r.json();
+        const clients = [];
+        for (const c of (j.clients || [])) {
+          let online = false, revoked = !!c.revoked;
+          try {
+            const st = await env.CLIENTS.getByName(c.client_id).fetch(new Request(new URL('/internal/status', url.origin)));
+            if (st.ok) { const sj = await st.json(); online = !!sj.online; revoked = !!sj.revoked; }
+          } catch {}
+          clients.push({ ...c, revoked, online });
+        }
+        return new Response(JSON.stringify({ ok: true, clients }), { headers: { 'content-type': 'application/json' } });
       }
-      return new Response(JSON.stringify({ ok: true, clients }), { headers: { 'content-type': 'application/json' } });
+
+      // POST /admin/api/clients (create/mint)
+      if (request.method === 'POST' && url.pathname === '/admin/api/clients') {
+        let body; try { body = await request.json(); } catch { return new Response(JSON.stringify({ error: 'invalid_json' }), { status: 400, headers: { 'content-type': 'application/json' } }); }
+        const clientId = normalizeClientId(body?.client_id);
+        if (!clientId) return new Response(JSON.stringify({ error: 'invalid_client_id' }), { status: 400, headers: { 'content-type': 'application/json' } });
+        const signed = await signClientToken(env.AGENT_SECRET, clientId);
+        await registryUpsert(clientId, 'admin', false);
+        return new Response(JSON.stringify({ ok: true, client_id: clientId, token: signed }), { headers: { 'content-type': 'application/json' } });
+      }
+
+      // /admin/api/clients/:id...
+      const m = url.pathname.match(/^\/admin\/api\/clients\/([^/]+)(?:\/(revoke|clear))?$/);
+      if (m) {
+        const clientId = normalizeClientId(decodeURIComponent(m[1]));
+        const action = m[2] || '';
+        if (!clientId) return new Response(JSON.stringify({ error: 'invalid_client_id' }), { status: 400, headers: { 'content-type': 'application/json' } });
+
+        if (request.method === 'GET' && !action) {
+          const gr = await registryStub().fetch(new Request(new URL('/internal/registry/get?client_id='+encodeURIComponent(clientId), url.origin)));
+          const gj = await gr.json();
+          const st = await env.CLIENTS.getByName(clientId).fetch(new Request(new URL('/internal/status', url.origin)));
+          const sj = st.ok ? await st.json() : {};
+          const dr = await env.CLIENTS.getByName(clientId).fetch(new Request(new URL('/internal/dapodik/latest', url.origin)));
+          const dj = dr.ok ? await dr.json() : {};
+          return new Response(JSON.stringify({ ok: true, client: gj.client, status: sj, dapodik: { has_data: !!dj.data, updated_at: dj.updated_at || null } }), { headers: { 'content-type': 'application/json' } });
+        }
+
+        if (request.method === 'POST' && action === 'revoke') {
+          let body; try { body = await request.json(); } catch { body = {}; }
+          const revoke = body?.revoke !== false;
+          const res = await env.CLIENTS.getByName(clientId).fetch(new Request(new URL('/internal/admin/revoke', url.origin), {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ revoke, clear: !!body?.clear }),
+          }));
+          const j = await res.json();
+          await registryUpsert(clientId, 'admin', false);
+          await registryStub().fetch(new Request(new URL('/internal/registry/set_revoked', url.origin), {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ client_id: clientId, revoked: revoke ? 1 : 0 }),
+          }));
+          return new Response(JSON.stringify({ ...j, client_id: clientId }), { status: res.status, headers: { 'content-type': 'application/json' } });
+        }
+
+        if (request.method === 'POST' && action === 'clear') {
+          const res = await env.CLIENTS.getByName(clientId).fetch(new Request(new URL('/internal/admin/revoke', url.origin), {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ revoke: false, clear: true }),
+          }));
+          const j = await res.json();
+          return new Response(JSON.stringify({ ...j, client_id: clientId }), { status: res.status, headers: { 'content-type': 'application/json' } });
+        }
+
+        if (request.method === 'DELETE' && !action) {
+          const clear = url.searchParams.get('clear') === '1';
+          if (clear) {
+            await env.CLIENTS.getByName(clientId).fetch(new Request(new URL('/internal/admin/revoke', url.origin), {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ revoke: false, clear: true }),
+            }));
+          }
+          await registryStub().fetch(new Request(new URL('/internal/registry/delete', url.origin), {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ client_id: clientId }),
+          }));
+          return new Response(JSON.stringify({ ok: true, client_id: clientId, deleted: true }), { headers: { 'content-type': 'application/json' } });
+        }
+      }
+
+      return new Response(JSON.stringify({ error: 'not_found' }), { status: 404, headers: { 'content-type': 'application/json' } });
     }
 
     // POST /admin/client/revoke: revoke/clear client (Bearer WEBHOOK_TOKEN)
