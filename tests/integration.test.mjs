@@ -435,6 +435,42 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     assert.deepEqual(await ws.nextMessage(), { title: 'Notifikasi', message: 'halo admin token', app_id: '' });
   });
 
+  await t.test('admin revoke: client direvoke ditolak connect dan datanya bisa dibersihkan', async () => {
+    const id = `pc-revoke-${Date.now()}`;
+    const token = await signClientToken(AGENT_SECRET, id);
+    const ws = await openClient(id, token);
+    wsClients.push(ws);
+    await new Promise(r => setTimeout(r, 500));
+    ws.send(JSON.stringify({ type: 'dapodik_sync', data: { getSekolah: { rows: { nama: 'X' } } } }));
+    await new Promise(r => setTimeout(r, 800));
+    ws.close();
+    await new Promise(r => setTimeout(r, 300));
+
+    const revokeRes = await fetch(`${BASE}/admin/client/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${WEBHOOK_TOKEN}` },
+      body: JSON.stringify({ client_id: id, revoke: true, clear: true }),
+    });
+    assert.equal(revokeRes.status, 200, 'revoke status');
+    const rj = await revokeRes.json();
+    assert.equal(rj.ok, true);
+    assert.equal(rj.revoked, true);
+
+    let rejected = null;
+    try {
+      await openClient(id, token);
+    } catch (err) {
+      rejected = err;
+    }
+    assert.equal(rejected?.statusCode, 403, 'should reject revoked');
+
+    const latest = await fetch(`${BASE}/dapodik/latest?client_id=${id}`, {
+      headers: { authorization: `Bearer ${WEBHOOK_TOKEN}` },
+    });
+    const lj = await latest.json();
+    assert.equal(lj.data, null);
+  });
+
   await t.test('single-session: koneksi kedua untuk client_id yang sama ditolak', async () => {
     const token = await signClientToken(AGENT_SECRET, 'pc-single');
     const ws1 = await openClient('pc-single', token);
@@ -480,6 +516,17 @@ test('Worker + Durable Object: alur WebSocket, multi-client, validasi', async (t
     assert.equal(j.client_id, 'pc-dapodik');
     assert.deepEqual(j.data.getSekolah.rows.nama, 'SD CONTOH');
     assert.ok(typeof j.updated_at === 'number');
+  });
+
+  await t.test('admin registry: mencatat client dari token/enroll dan bisa dilist', async () => {
+    const res = await fetch(`${BASE}/admin/api/clients`, { headers: { authorization: `Bearer ${WEBHOOK_TOKEN}` } });
+    assert.equal(res.status, 200);
+    const j = await res.json();
+    assert.equal(j.ok, true);
+    assert.ok(Array.isArray(j.clients));
+    const ids = j.clients.map(c => c.client_id);
+    assert.ok(ids.includes('pc-admin1')); // dibuat via /admin/token
+    assert.ok(ids.includes('pc-new'));    // dibuat via /enroll
   });
 
   for (const ws of wsClients) {
